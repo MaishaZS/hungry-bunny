@@ -1,12 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'menu_database.dart';
+
 void main() {
   runApp(const HungryBunnyApp());
 }
 
 class HungryBunnyApp extends StatelessWidget {
-  const HungryBunnyApp({super.key});
+  const HungryBunnyApp({super.key, this.loadMenu = MenuDatabase.readMenu});
 
+  final Future<List<MenuItem>> Function() loadMenu;
   static const cream = Color(0xFFF7EFD9);
   static const olive = Color(0xFF515740);
   static const darkBrown = Color(0xFF302C24);
@@ -25,49 +28,82 @@ class HungryBunnyApp extends StatelessWidget {
         ),
         scaffoldBackgroundColor: cream,
       ),
-      home: const HungryBunnyHome(),
+      home: HungryBunnyHome(loadMenu: loadMenu),
     );
   }
 }
 
-class HungryBunnyHome extends StatelessWidget {
-  const HungryBunnyHome({super.key});
+class HungryBunnyHome extends StatefulWidget {
+  const HungryBunnyHome({super.key, required this.loadMenu});
+
+  final Future<List<MenuItem>> Function() loadMenu;
+
+  @override
+  State<HungryBunnyHome> createState() => _HungryBunnyHomeState();
+}
+
+class _HungryBunnyHomeState extends State<HungryBunnyHome> {
+  late final Future<List<MenuItem>> _menu;
+
+  @override
+  void initState() {
+    super.initState();
+    _menu = widget.loadMenu();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
+      appBar: AppBar(
+        leading: const Center(
+          child: CustomPaint(size: Size(40, 40), painter: BunnyLogoPainter()),
+        ),
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Hungry Bunny', style: TextStyle(fontFamily: 'serif')),
+            Text('Meal Planner', style: TextStyle(fontSize: 13)),
+          ],
+        ),
+      ),
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const CustomPaint(
-                  size: Size(96, 96),
-                  painter: BunnyLogoPainter(),
+        child: FutureBuilder<List<MenuItem>>(
+          future: _menu,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+
+            if (snapshot.hasError) {
+              return const Center(
+                child: Text(
+                  'Could not load the menu. Reopen the app to retry.',
                 ),
-                const SizedBox(height: 16),
-                Text(
-                  'Hungry Bunny',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.displaySmall?.copyWith(
-                    fontFamily: 'serif',
-                    color: HungryBunnyApp.darkBrown,
+              );
+            }
+
+            final items = snapshot.requireData;
+            if (items.isEmpty) {
+              return const Center(child: Text('The menu is empty.'));
+            }
+
+            return ListView.builder(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              itemCount: items.length,
+              itemBuilder: (context, index) {
+                final item = items[index];
+
+                return Card(
+                  color: const Color(0xFFEEE3CB),
+                  child: ListTile(
+                    title: Text(item.name),
+                    subtitle: Text(item.category),
+                    trailing: Text(item.formattedPrice),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Meal Planner',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: HungryBunnyApp.olive,
-                  ),
-                ),
-              ],
-            ),
-          ),
+                );
+              },
+            );
+          },
         ),
       ),
     );
