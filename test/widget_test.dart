@@ -3,7 +3,7 @@ import 'package:restaurant_planner/main.dart';
 import 'package:restaurant_planner/menu_database.dart';
 
 void main() {
-  testWidgets('Shows the Hungry Bunny menu and formats the price', (
+  testWidgets('Shows the Hungry Bunny menu and planner controls', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -24,5 +24,9 @@ void main() {
     expect(find.text('Meal Planner'), findsOneWidget);
     expect(find.text('Miso Ramen'), findsOneWidget);
     expect(find.text(r'$15.50'), findsOneWidget);
+    expect(find.text('Pick date'), findsOneWidget);
+    expect(find.text('Set budget'), findsOneWidget);
+    expect(find.text(r'Total $0.00'), findsOneWidget);
+    expect(find.text('Save plan'), findsOneWidget);
   });
 }

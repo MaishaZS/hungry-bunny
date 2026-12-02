@@ -10,6 +10,7 @@ class HungryBunnyApp extends StatelessWidget {
   const HungryBunnyApp({super.key, this.loadMenu = MenuDatabase.readMenu});
 
   final Future<List<MenuItem>> Function() loadMenu;
+
   static const cream = Color(0xFFF7EFD9);
   static const olive = Color(0xFF515740);
   static const darkBrown = Color(0xFF302C24);
@@ -44,6 +45,14 @@ class HungryBunnyHome extends StatefulWidget {
 
 class _HungryBunnyHomeState extends State<HungryBunnyHome> {
   late final Future<List<MenuItem>> _menu;
+  final Map<int, MenuItem> _selected = {};
+
+  DateTime? _date;
+  int? _budgetCents;
+  bool _saving = false;
+
+  int get _totalCents =>
+      _selected.values.fold<int>(0, (sum, item) => sum + item.priceCents);
 
   @override
   void initState() {
@@ -51,8 +60,144 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
     _menu = widget.loadMenu();
   }
 
+  // Parse amounts such as 20, 20.5, and 20.50 directly into integer cents.
+  int? _parseBudget(String value) {
+    final match = RegExp(r'^(\d+)(?:\.(\d{1,2}))?$').firstMatch(value.trim());
+    if (match == null) return null;
+
+    final cents = (match.group(2) ?? '').padRight(2, '0');
+    return int.tryParse('${match.group(1)}$cents');
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _pickDate() async {
+    final chosenDate = await showDatePicker(
+      context: context,
+      initialDate: _date ?? DateTime.now(),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+    );
+
+    if (!mounted || chosenDate == null) return;
+    setState(() => _date = chosenDate);
+  }
+
+  Future<void> _setBudget() async {
+    final formKey = GlobalKey<FormState>();
+    final currentBudget = _budgetCents;
+    var input = currentBudget == null
+        ? ''
+        : formatMoney(currentBudget).substring(1);
+
+    final budget = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Daily budget'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            initialValue: input,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              labelText: 'Budget in CAD',
+              hintText: '20.00',
+            ),
+            onChanged: (value) => input = value,
+            validator: (value) {
+              final cents = _parseBudget(value ?? '');
+              if (cents == null || cents <= 0) {
+                return 'Enter an amount greater than zero.';
+              }
+              if (cents < _totalCents) {
+                return 'Remove a dish before lowering the budget this far.';
+              }
+              return null;
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState!.validate()) {
+                Navigator.pop(dialogContext, _parseBudget(input));
+              }
+            },
+            child: const Text('Set budget'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || budget == null) return;
+    setState(() => _budgetCents = budget);
+  }
+
+  void _toggleItem(MenuItem item) {
+    if (_selected.containsKey(item.id)) {
+      setState(() => _selected.remove(item.id));
+      return;
+    }
+
+    final budget = _budgetCents;
+    if (budget == null) {
+      _showMessage('Set a daily budget before adding dishes.');
+      return;
+    }
+
+    if (item.priceCents > budget - _totalCents) {
+      _showMessage('Adding ${item.name} would go over your budget.');
+      return;
+    }
+
+    setState(() => _selected[item.id] = item);
+  }
+
+  Future<void> _savePlan() async {
+    final date = _date;
+    final budget = _budgetCents;
+
+    if (date == null || budget == null || _selected.isEmpty) {
+      _showMessage('Pick a date, set a budget, and select at least one dish.');
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final saved = await MenuDatabase.savePlan(
+        date: date,
+        budgetCents: budget,
+        items: _selected.values.toList(),
+      );
+
+      if (!mounted) return;
+      _showMessage(
+        saved ? 'Order plan saved.' : 'A plan already exists for this date.',
+      );
+    } catch (_) {
+      if (mounted) _showMessage('Could not save the plan. Try again.');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final date = _date;
+    final budget = _budgetCents;
+    final dateLabel = date == null
+        ? 'Pick date'
+        : MaterialLocalizations.of(context).formatShortDate(date);
+
     return Scaffold(
       appBar: AppBar(
         leading: const Center(
@@ -67,43 +212,90 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
         ),
       ),
       body: SafeArea(
-        child: FutureBuilder<List<MenuItem>>(
-          future: _menu,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-
-            if (snapshot.hasError) {
-              return const Center(
-                child: Text(
-                  'Could not load the menu. Reopen the app to retry.',
-                ),
-              );
-            }
-
-            final items = snapshot.requireData;
-            if (items.isEmpty) {
-              return const Center(child: Text('The menu is empty.'));
-            }
-
-            return ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              itemCount: items.length,
-              itemBuilder: (context, index) {
-                final item = items[index];
-
-                return Card(
-                  color: const Color(0xFFEEE3CB),
-                  child: ListTile(
-                    title: Text(item.name),
-                    subtitle: Text(item.category),
-                    trailing: Text(item.formattedPrice),
+        bottom: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: _saving ? null : _pickDate,
+                    child: Text(dateLabel),
                   ),
-                );
-              },
-            );
-          },
+                  OutlinedButton(
+                    onPressed: _saving ? null : _setBudget,
+                    child: Text(
+                      budget == null
+                          ? 'Set budget'
+                          : 'Budget ${formatMoney(budget)}',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: FutureBuilder<List<MenuItem>>(
+                future: _menu,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  if (snapshot.hasError) {
+                    return const Center(
+                      child: Text('Could not load the menu. Reopen the app.'),
+                    );
+                  }
+
+                  final items = snapshot.requireData;
+                  if (items.isEmpty) {
+                    return const Center(child: Text('The menu is empty.'));
+                  }
+
+                  return ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+
+                      return Card(
+                        color: const Color(0xFFEEE3CB),
+                        child: CheckboxListTile(
+                          value: _selected.containsKey(item.id),
+                          onChanged: _saving ? null : (_) => _toggleItem(item),
+                          title: Text(item.name),
+                          subtitle: Row(
+                            children: [
+                              Expanded(child: Text(item.category)),
+                              Text(item.formattedPrice),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Row(
+            children: [
+              Expanded(child: Text('Total ${formatMoney(_totalCents)}')),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: _saving ? null : _savePlan,
+                child: Text(_saving ? 'Saving…' : 'Save plan'),
+              ),
+            ],
+          ),
         ),
       ),
     );

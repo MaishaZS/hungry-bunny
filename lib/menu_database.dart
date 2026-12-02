@@ -1,6 +1,12 @@
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 
+String formatMoney(int amountCents) {
+  final dollars = amountCents ~/ 100;
+  final cents = (amountCents % 100).toString().padLeft(2, '0');
+  return '\$$dollars.$cents';
+}
+
 class MenuItem {
   const MenuItem({
     required this.id,
@@ -14,11 +20,7 @@ class MenuItem {
   final String category;
   final int priceCents;
 
-  String get formattedPrice {
-    final dollars = priceCents ~/ 100;
-    final cents = (priceCents % 100).toString().padLeft(2, '0');
-    return '\$$dollars.$cents';
-  }
+  String get formattedPrice => formatMoney(priceCents);
 }
 
 class MenuDatabase {
@@ -47,13 +49,14 @@ class MenuDatabase {
     ('Peach Iced Tea', 'Drinks', 450),
   ];
 
-  // Create and seed the menu when SQLite creates the database file.
+  // Seed the menu on first launch and add plan tables to existing installs.
   static Future<Database> _openDatabase() async {
     final directory = await getDatabasesPath();
 
     return openDatabase(
       path.join(directory, 'hungry_bunny.db'),
-      version: 1,
+      version: 2,
+      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE menu_items (
@@ -64,20 +67,46 @@ class MenuDatabase {
           )
         ''');
 
-        final batch = db.batch();
+        final seedBatch = db.batch();
         for (final (name, category, priceCents) in _starterMenu) {
-          batch.insert('menu_items', {
+          seedBatch.insert('menu_items', {
             'name': name,
             'category': category,
             'price_cents': priceCents,
           });
         }
-        await batch.commit(noResult: true);
+        await seedBatch.commit(noResult: true);
+        await _createPlanTables(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _createPlanTables(db);
+        }
       },
     );
   }
 
-  // Read the saved menu in the order the items were added.
+  // Store one plan per date and keep the dish names and prices it was saved with.
+  static Future<void> _createPlanTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE order_plans (
+        id INTEGER PRIMARY KEY,
+        plan_date TEXT NOT NULL UNIQUE,
+        budget_cents INTEGER NOT NULL CHECK (budget_cents > 0)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE order_plan_items (
+        id INTEGER PRIMARY KEY,
+        plan_id INTEGER NOT NULL REFERENCES order_plans(id) ON DELETE CASCADE,
+        item_name TEXT NOT NULL,
+        price_cents INTEGER NOT NULL CHECK (price_cents > 0)
+      )
+    ''');
+  }
+
+  // Load the menu in insertion order.
   static Future<List<MenuItem>> readMenu() async {
     final db = await _database;
     final rows = await db.query('menu_items', orderBy: 'id ASC');
@@ -90,5 +119,50 @@ class MenuDatabase {
         priceCents: row['price_cents'] as int,
       );
     }).toList();
+  }
+
+  // Save the plan and its dishes together. Return false if the date is taken.
+  static Future<bool> savePlan({
+    required DateTime date,
+    required int budgetCents,
+    required List<MenuItem> items,
+  }) async {
+    final totalCents = items.fold<int>(0, (sum, item) => sum + item.priceCents);
+
+    if (budgetCents <= 0 || items.isEmpty || totalCents > budgetCents) {
+      throw ArgumentError('The plan must contain dishes within the budget.');
+    }
+
+    final dateKey = date.toIso8601String().split('T').first;
+    final db = await _database;
+
+    return db.transaction((txn) async {
+      final existing = await txn.query(
+        'order_plans',
+        columns: ['id'],
+        where: 'plan_date = ?',
+        whereArgs: [dateKey],
+        limit: 1,
+      );
+
+      if (existing.isNotEmpty) return false;
+
+      final planId = await txn.insert('order_plans', {
+        'plan_date': dateKey,
+        'budget_cents': budgetCents,
+      });
+
+      final itemsBatch = txn.batch();
+      for (final item in items) {
+        itemsBatch.insert('order_plan_items', {
+          'plan_id': planId,
+          'item_name': item.name,
+          'price_cents': item.priceCents,
+        });
+      }
+      await itemsBatch.commit(noResult: true);
+
+      return true;
+    });
   }
 }
