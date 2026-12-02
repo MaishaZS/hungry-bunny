@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'edit_plan_screen.dart';
 import 'menu_database.dart';
 
 class SavedPlansScreen extends StatefulWidget {
@@ -12,12 +13,21 @@ class SavedPlansScreen extends StatefulWidget {
 class _SavedPlansScreenState extends State<SavedPlansScreen> {
   DateTime? _filterDate;
   late Future<List<SavedPlan>> _plans = MenuDatabase.readPlans();
+  bool _deleting = false;
 
+  // A null date loads the full history in newest-first order.
   void _loadPlans({DateTime? date}) {
+    final query = MenuDatabase.readPlans(date: date);
     setState(() {
       _filterDate = date;
-      _plans = MenuDatabase.readPlans(date: date);
+      _plans = query;
     });
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _findByDate() async {
@@ -30,6 +40,65 @@ class _SavedPlansScreenState extends State<SavedPlansScreen> {
 
     if (!mounted || chosenDate == null) return;
     _loadPlans(date: chosenDate);
+  }
+
+  Future<void> _editPlan(SavedPlan plan) async {
+    final savedDate = await Navigator.of(context).push<DateTime>(
+      MaterialPageRoute<DateTime>(builder: (_) => EditPlanScreen(plan: plan)),
+    );
+
+    if (!mounted || savedDate == null) return;
+
+    // If the user came from a date search, show the plan on its new date.
+    _loadPlans(date: _filterDate == null ? null : savedDate);
+    _showMessage('Plan updated.');
+  }
+
+  Future<void> _deletePlan(SavedPlan plan) async {
+    final dateLabel = MaterialLocalizations.of(context)
+        .formatFullDate(plan.date);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete plan?'),
+        content: Text('Delete your meal plan for $dateLabel?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Delete plan'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || confirmed != true) return;
+
+    setState(() {
+      _deleting = true;
+    });
+
+    try {
+      await MenuDatabase.deletePlan(plan.id);
+      if (!mounted) return;
+
+      // Refresh the current search so it reflects the deletion immediately.
+      _loadPlans(date: _filterDate);
+      _showMessage('Plan deleted.');
+    } catch (error) {
+      debugPrint('Could not delete plan ${plan.id}: $error');
+      if (mounted) _showMessage('Could not delete the plan. Try again.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deleting = false;
+        });
+      }
+    }
   }
 
   @override
@@ -55,11 +124,11 @@ class _SavedPlansScreenState extends State<SavedPlansScreen> {
                 runSpacing: 8,
                 children: [
                   OutlinedButton(
-                    onPressed: () => _loadPlans(),
+                    onPressed: _deleting ? null : () => _loadPlans(),
                     child: const Text('All plans'),
                   ),
                   OutlinedButton.icon(
-                    onPressed: _findByDate,
+                    onPressed: _deleting ? null : _findByDate,
                     icon: const Icon(Icons.calendar_today_outlined),
                     label: const Text('Find by date'),
                   ),
@@ -124,6 +193,26 @@ class _SavedPlansScreenState extends State<SavedPlansScreen> {
                                 title: Text(dish.name),
                                 trailing: Text(formatMoney(dish.priceCents)),
                               ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                              child: Wrap(
+                                spacing: 8,
+                                children: [
+                                  TextButton(
+                                    onPressed: _deleting
+                                        ? null
+                                        : () => _editPlan(plan),
+                                    child: const Text('Edit plan'),
+                                  ),
+                                  TextButton(
+                                    onPressed: _deleting
+                                        ? null
+                                        : () => _deletePlan(plan),
+                                    child: const Text('Delete plan'),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
                       );

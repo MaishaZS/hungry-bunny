@@ -32,6 +32,7 @@ class MenuItem {
   String get formattedPrice => formatMoney(priceCents);
 }
 
+// A saved dish keeps the name and price captured when it joined the plan.
 class SavedDish {
   const SavedDish({required this.name, required this.priceCents});
 
@@ -82,7 +83,7 @@ class MenuDatabase {
     ('Peach Iced Tea', 'Drinks', 450),
   ];
 
-  // Use the same calendar date format when saving and looking up plans.
+  // Use the same calendar date format for saving, editing, and searching.
   static String _dateKey(DateTime date) =>
       date.toIso8601String().split('T').first;
 
@@ -124,7 +125,7 @@ class MenuDatabase {
     );
   }
 
-  // Keep one plan per date and store the original dish names and prices.
+  // Each calendar date can have one plan with one or more saved dishes.
   static Future<void> _createPlanTables(Database db) async {
     await db.execute('''
       CREATE TABLE order_plans (
@@ -205,7 +206,7 @@ class MenuDatabase {
     if (updated != 1) throw StateError('This dish is no longer on the menu.');
   }
 
-  // Saved plans keep their own dish names and prices.
+  // Saved plans keep their copies of deleted dishes.
   static Future<void> deleteMenuItem(int id) async {
     final db = await _database;
     final deleted = await db.delete(
@@ -216,20 +217,59 @@ class MenuDatabase {
     if (deleted != 1) throw StateError('This dish is no longer on the menu.');
   }
 
-  // Save the plan and its dishes together. Return false if the date is taken.
+  // New plans start with the names and prices of the selected menu items.
   static Future<bool> savePlan({
     required DateTime date,
     required int budgetCents,
     required List<MenuItem> items,
-  }) async {
-    final totalCents = items.fold<int>(0, (sum, item) => sum + item.priceCents);
+  }) {
+    return _writePlan(
+      date: date,
+      budgetCents: budgetCents,
+      dishes: [
+        for (final item in items)
+          SavedDish(name: item.name, priceCents: item.priceCents),
+      ],
+    );
+  }
 
-    if (budgetCents <= 0 || items.isEmpty || totalCents > budgetCents) {
-      throw ArgumentError('The plan must contain dishes within the budget.');
+  // An edit can keep dishes that have since been removed from the live menu.
+  static Future<bool> updatePlan({
+    required int planId,
+    required DateTime date,
+    required int budgetCents,
+    required List<SavedDish> dishes,
+  }) {
+    return _writePlan(
+      planId: planId,
+      date: date,
+      budgetCents: budgetCents,
+      dishes: dishes,
+    );
+  }
+
+  // Save the plan and its dishes together. A taken date leaves the plan intact.
+  static Future<bool> _writePlan({
+    int? planId,
+    required DateTime date,
+    required int budgetCents,
+    required List<SavedDish> dishes,
+  }) async {
+    final dishesToSave = List<SavedDish>.of(dishes);
+    if (budgetCents <= 0 || dishesToSave.isEmpty) {
+      throw ArgumentError('A plan needs a budget and at least one dish.');
     }
 
-    final dateKey = _dateKey(date);
+    var remaining = budgetCents;
+    for (final dish in dishesToSave) {
+      if (dish.priceCents <= 0 || dish.priceCents > remaining) {
+        throw ArgumentError('The selected dishes must fit the budget.');
+      }
+      remaining -= dish.priceCents;
+    }
+
     final db = await _database;
+    final dateKey = _dateKey(date);
 
     return db.transaction((txn) async {
       final existing = await txn.query(
@@ -240,25 +280,56 @@ class MenuDatabase {
         limit: 1,
       );
 
-      if (existing.isNotEmpty) return false;
+      // Allow an existing plan to keep its own date.
+      if (existing.isNotEmpty && existing.first['id'] != planId) {
+        return false;
+      }
 
-      final planId = await txn.insert('order_plans', {
-        'plan_date': dateKey,
-        'budget_cents': budgetCents,
-      });
+      final values = {'plan_date': dateKey, 'budget_cents': budgetCents};
+      final int savedId;
 
+      if (planId == null) {
+        savedId = await txn.insert('order_plans', values);
+      } else {
+        final updated = await txn.update(
+          'order_plans',
+          values,
+          where: 'id = ?',
+          whereArgs: [planId],
+        );
+        if (updated != 1) throw StateError('The plan no longer exists.');
+
+        savedId = planId;
+        await txn.delete(
+          'order_plan_items',
+          where: 'plan_id = ?',
+          whereArgs: [savedId],
+        );
+      }
+
+      // If an insert fails, the transaction restores the old plan and dishes.
       final itemsBatch = txn.batch();
-      for (final item in items) {
+      for (final dish in dishesToSave) {
         itemsBatch.insert('order_plan_items', {
-          'plan_id': planId,
-          'item_name': item.name,
-          'price_cents': item.priceCents,
+          'plan_id': savedId,
+          'item_name': dish.name,
+          'price_cents': dish.priceCents,
         });
       }
       await itemsBatch.commit(noResult: true);
-
       return true;
     });
+  }
+
+  // The foreign key removes the plan's dish rows when the plan is deleted.
+  static Future<void> deletePlan(int planId) async {
+    final db = await _database;
+    final deleted = await db.delete(
+      'order_plans',
+      where: 'id = ?',
+      whereArgs: [planId],
+    );
+    if (deleted != 1) throw StateError('The plan no longer exists.');
   }
 
   // Read all plans newest first, or return only the plan for the given date.
