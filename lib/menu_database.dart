@@ -7,6 +7,15 @@ String formatMoney(int amountCents) {
   return '\$$dollars.$cents';
 }
 
+// Parse a dollar amount into cents without floating-point rounding.
+int? parseMoneyCents(String value) {
+  final match = RegExp(r'^(\d+)(?:\.(\d{1,2}))?$').firstMatch(value.trim());
+  if (match == null) return null;
+
+  final cents = (match.group(2) ?? '').padRight(2, '0');
+  return int.tryParse('${match.group(1)}$cents');
+}
+
 class MenuItem {
   const MenuItem({
     required this.id,
@@ -148,6 +157,63 @@ class MenuDatabase {
         priceCents: row['price_cents'] as int,
       );
     }).toList();
+  }
+
+  static Map<String, Object> _menuValues({
+    required String name,
+    required String category,
+    required int priceCents,
+  }) {
+    final cleanName = name.trim();
+    final cleanCategory = category.trim();
+    if (cleanName.isEmpty || cleanCategory.isEmpty || priceCents <= 0) {
+      throw ArgumentError('A dish needs a name, category, and positive price.');
+    }
+
+    return {
+      'name': cleanName,
+      'category': cleanCategory,
+      'price_cents': priceCents,
+    };
+  }
+
+  static Future<void> addMenuItem({
+    required String name,
+    required String category,
+    required int priceCents,
+  }) async {
+    final db = await _database;
+    await db.insert(
+      'menu_items',
+      _menuValues(name: name, category: category, priceCents: priceCents),
+    );
+  }
+
+  static Future<void> updateMenuItem({
+    required int id,
+    required String name,
+    required String category,
+    required int priceCents,
+  }) async {
+    final db = await _database;
+    final updated = await db.update(
+      'menu_items',
+      _menuValues(name: name, category: category, priceCents: priceCents),
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (updated != 1) throw StateError('This dish is no longer on the menu.');
+  }
+
+  // Saved plans keep their own dish names and prices.
+  static Future<void> deleteMenuItem(int id) async {
+    final db = await _database;
+    final deleted = await db.delete(
+      'menu_items',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (deleted != 1) throw StateError('This dish is no longer on the menu.');
   }
 
   // Save the plan and its dishes together. Return false if the date is taken.

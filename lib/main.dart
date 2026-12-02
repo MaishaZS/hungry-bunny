@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'manage_menu_screen.dart';
 import 'menu_database.dart';
 import 'saved_plans_screen.dart';
 
@@ -45,12 +46,13 @@ class HungryBunnyHome extends StatefulWidget {
 }
 
 class _HungryBunnyHomeState extends State<HungryBunnyHome> {
-  late final Future<List<MenuItem>> _menu;
+  late Future<List<MenuItem>> _menu;
   final Map<int, MenuItem> _selected = {};
 
   DateTime? _date;
   int? _budgetCents;
   bool _saving = false;
+  bool _refreshingMenu = false;
 
   int get _totalCents =>
       _selected.values.fold<int>(0, (sum, item) => sum + item.priceCents);
@@ -59,15 +61,6 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
   void initState() {
     super.initState();
     _menu = widget.loadMenu();
-  }
-
-  // Parse amounts such as 20, 20.5, and 20.50 directly into integer cents.
-  int? _parseBudget(String value) {
-    final match = RegExp(r'^(\d+)(?:\.(\d{1,2}))?$').firstMatch(value.trim());
-    if (match == null) return null;
-
-    final cents = (match.group(2) ?? '').padRight(2, '0');
-    return int.tryParse('${match.group(1)}$cents');
   }
 
   void _showMessage(String message) {
@@ -111,7 +104,7 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
             ),
             onChanged: (value) => input = value,
             validator: (value) {
-              final cents = _parseBudget(value ?? '');
+              final cents = parseMoneyCents(value ?? '');
 
               if (cents == null || cents <= 0) {
                 return 'Enter an amount greater than zero.';
@@ -131,7 +124,7 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
           FilledButton(
             onPressed: () {
               if (formKey.currentState!.validate()) {
-                Navigator.pop(dialogContext, _parseBudget(input));
+                Navigator.pop(dialogContext, parseMoneyCents(input));
               }
             },
             child: const Text('Set budget'),
@@ -192,6 +185,45 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
     }
   }
 
+  Future<void> _openMenuManagement() async {
+    var changed = false;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ManageMenuScreen(onChanged: () => changed = true),
+      ),
+    );
+    if (!mounted || !changed) return;
+
+    final refreshedMenu = widget.loadMenu();
+    setState(() {
+      _menu = refreshedMenu;
+      _refreshingMenu = true;
+    });
+
+    try {
+      final items = await refreshedMenu;
+      if (!mounted) return;
+
+      final byId = {for (final item in items) item.id: item};
+      final previousCount = _selected.length;
+      setState(() {
+        _selected.removeWhere((id, previous) {
+          final current = byId[id];
+          return current == null ||
+              current.name != previous.name ||
+              current.priceCents != previous.priceCents;
+        });
+      });
+      if (previousCount != _selected.length) {
+        _showMessage('Changed or deleted dishes were removed from your draft.');
+      }
+    } catch (_) {
+      if (mounted) setState(_selected.clear);
+    } finally {
+      if (mounted) setState(() => _refreshingMenu = false);
+    }
+  }
+
   void _openSavedPlans() {
     Navigator.of(
       context,
@@ -248,6 +280,12 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
                           : 'Budget ${formatMoney(budget)}',
                     ),
                   ),
+                  TextButton(
+                    onPressed: _saving || _refreshingMenu
+                        ? null
+                        : _openMenuManagement,
+                    child: const Text('Manage menu'),
+                  ),
                 ],
               ),
             ),
@@ -280,7 +318,9 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
                         color: const Color(0xFFEEE3CB),
                         child: CheckboxListTile(
                           value: _selected.containsKey(item.id),
-                          onChanged: _saving ? null : (_) => _toggleItem(item),
+                          onChanged: _saving || _refreshingMenu
+                              ? null
+                              : (_) => _toggleItem(item),
                           title: Text(item.name),
                           subtitle: Row(
                             children: [
@@ -306,7 +346,7 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
               Expanded(child: Text('Total ${formatMoney(_totalCents)}')),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: _saving ? null : _savePlan,
+                onPressed: _saving || _refreshingMenu ? null : _savePlan,
                 child: Text(_saving ? 'Saving…' : 'Save plan'),
               ),
             ],
