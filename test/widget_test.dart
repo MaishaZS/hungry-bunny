@@ -28,5 +28,6 @@ void main() {
     expect(find.text('Set budget'), findsOneWidget);
     expect(find.text(r'Total $0.00'), findsOneWidget);
     expect(find.text('Save plan'), findsOneWidget);
+    expect(find.text('Saved plans'), findsOneWidget);
   });
 }

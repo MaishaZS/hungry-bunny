@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'menu_database.dart';
+import 'saved_plans_screen.dart';
 
 void main() {
   runApp(const HungryBunnyApp());
@@ -111,6 +112,7 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
             onChanged: (value) => input = value,
             validator: (value) {
               final cents = _parseBudget(value ?? '');
+
               if (cents == null || cents <= 0) {
                 return 'Enter an amount greater than zero.';
               }
@@ -190,6 +192,12 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
     }
   }
 
+  void _openSavedPlans() {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const SavedPlansScreen()));
+  }
+
   @override
   Widget build(BuildContext context) {
     final date = _date;
@@ -210,6 +218,13 @@ class _HungryBunnyHomeState extends State<HungryBunnyHome> {
             Text('Meal Planner', style: TextStyle(fontSize: 13)),
           ],
         ),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : _openSavedPlans,
+            child: const Text('Saved plans'),
+          ),
+          const SizedBox(width: 8),
+        ],
       ),
       body: SafeArea(
         bottom: false,

@@ -23,6 +23,30 @@ class MenuItem {
   String get formattedPrice => formatMoney(priceCents);
 }
 
+class SavedDish {
+  const SavedDish({required this.name, required this.priceCents});
+
+  final String name;
+  final int priceCents;
+}
+
+class SavedPlan {
+  const SavedPlan({
+    required this.id,
+    required this.date,
+    required this.budgetCents,
+    required this.dishes,
+  });
+
+  final int id;
+  final DateTime date;
+  final int budgetCents;
+  final List<SavedDish> dishes;
+
+  int get totalCents =>
+      dishes.fold<int>(0, (sum, dish) => sum + dish.priceCents);
+}
+
 class MenuDatabase {
   static final Future<Database> _database = _openDatabase();
 
@@ -49,7 +73,11 @@ class MenuDatabase {
     ('Peach Iced Tea', 'Drinks', 450),
   ];
 
-  // Seed the menu on first launch and add plan tables to existing installs.
+  // Use the same calendar date format when saving and looking up plans.
+  static String _dateKey(DateTime date) =>
+      date.toIso8601String().split('T').first;
+
+  // Seed the menu on first launch and add plan tables to version 1 installs.
   static Future<Database> _openDatabase() async {
     final directory = await getDatabasesPath();
 
@@ -75,6 +103,7 @@ class MenuDatabase {
             'price_cents': priceCents,
           });
         }
+
         await seedBatch.commit(noResult: true);
         await _createPlanTables(db);
       },
@@ -86,7 +115,7 @@ class MenuDatabase {
     );
   }
 
-  // Store one plan per date and keep the dish names and prices it was saved with.
+  // Keep one plan per date and store the original dish names and prices.
   static Future<void> _createPlanTables(Database db) async {
     await db.execute('''
       CREATE TABLE order_plans (
@@ -106,7 +135,7 @@ class MenuDatabase {
     ''');
   }
 
-  // Load the menu in insertion order.
+  // Load menu items in the order they were added.
   static Future<List<MenuItem>> readMenu() async {
     final db = await _database;
     final rows = await db.query('menu_items', orderBy: 'id ASC');
@@ -133,7 +162,7 @@ class MenuDatabase {
       throw ArgumentError('The plan must contain dishes within the budget.');
     }
 
-    final dateKey = date.toIso8601String().split('T').first;
+    final dateKey = _dateKey(date);
     final db = await _database;
 
     return db.transaction((txn) async {
@@ -164,5 +193,47 @@ class MenuDatabase {
 
       return true;
     });
+  }
+
+  // Read all plans newest first, or return only the plan for the given date.
+  static Future<List<SavedPlan>> readPlans({DateTime? date}) async {
+    final db = await _database;
+    final dateFilter = date == null ? '' : 'WHERE plans.plan_date = ?';
+    final rows = await db.rawQuery('''
+      SELECT
+        plans.id AS plan_id,
+        plans.plan_date,
+        plans.budget_cents,
+        dishes.item_name,
+        dishes.price_cents
+      FROM order_plans AS plans
+      INNER JOIN order_plan_items AS dishes ON dishes.plan_id = plans.id
+      $dateFilter
+      ORDER BY plans.plan_date DESC, dishes.id ASC
+    ''', date == null ? null : [_dateKey(date)]);
+
+    final plansById = <int, SavedPlan>{};
+
+    for (final row in rows) {
+      final planId = row['plan_id'] as int;
+      final plan = plansById.putIfAbsent(
+        planId,
+        () => SavedPlan(
+          id: planId,
+          date: DateTime.parse(row['plan_date'] as String),
+          budgetCents: row['budget_cents'] as int,
+          dishes: <SavedDish>[],
+        ),
+      );
+
+      plan.dishes.add(
+        SavedDish(
+          name: row['item_name'] as String,
+          priceCents: row['price_cents'] as int,
+        ),
+      );
+    }
+
+    return plansById.values.toList();
   }
 }
